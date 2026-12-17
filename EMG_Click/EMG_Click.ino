@@ -1,99 +1,99 @@
-// Arduino Leonardo. Protected TP5 signal on A0. Enable switch: D2 to GND.
-// Switch open = preview only. Calibrate with r (rest), then c (contract).
+// Leonardo: protected TP5 on A0. D2 switch to GND, open for calibration.
+// Plotter: r = rest, c = contract, x = disable and reset.
 #include <Mouse.h>
 
-const int emgPin = A0;
-const int switchPin = 2;
-int rest = -1, onLevel = 0, offLevel = 0;
-int highCount = 0, lowCount = 0;
-bool calibrated = false, ready = false, enabled = false;
+const int button = 2;
+int rest = -1, trigger = 0, releaseLevel = 0;
+int highFrames = 0, lowFrames = 0, hits = 0;
+bool ready = false, closed = false;
+// State: 0 need r, 1 need c, 2 preview, 3 live, 4 open switch, 5 retry.
+int state = 0;
 
-// TP5 is already rectified. Average 30 ms of samples to smooth the peaks.
-int readEMG() {
+int readLevel() {
   long sum = 0;
-  int count = 0;
-  unsigned long start = millis();
-  while (millis() - start < 30) {
-    sum += analogRead(emgPin);
-    count++;
+  for (int i = 0; i < 60; i++) {
+    sum += analogRead(A0);
+    delayMicroseconds(400);
   }
-  return sum / count;
-}
-
-int measureLevel() {
-  long sum = 0;
-  for (int i = 0; i < 60; i++) sum += readEMG();
   return sum / 60;
 }
 
+void resetDetector() {
+  ready = false;
+  highFrames = lowFrames = 0;
+}
+
+void calibrate(char cmd) {
+  resetDetector();
+  trigger = releaseLevel = hits = 0;
+  state = 0;
+  if (cmd == 'x' || cmd == 'r') rest = -1;
+  if (cmd == 'x') return;
+  if (digitalRead(button) == LOW) {
+    state = 4;
+    return;
+  }
+  if (cmd == 'c' && rest < 0) return;
+  long sum = 0;
+  for (int i = 0; i < 50; i++) {  // About 1.5 s
+    sum += readLevel();
+    if (digitalRead(button) == LOW) {
+      state = 4;
+      return;
+    }
+  }
+  int mean = sum / 50;
+  if (cmd == 'r') {
+    rest = mean;
+    state = 1;
+  } else if (mean < rest + 4 || mean >= 1020) {
+    state = 5;
+  } else {
+    trigger = rest + (mean - rest) / 2;
+    releaseLevel = rest + (mean - rest) / 4;
+    state = 2;
+  }
+}
+
 void setup() {
-  pinMode(switchPin, INPUT_PULLUP);
+  pinMode(button, INPUT_PULLUP);
   Serial.begin(9600);
   Mouse.begin();
 }
 
 void loop() {
-  bool closed = digitalRead(switchPin) == LOW;
-  if (closed != enabled) {
-    enabled = closed;
-    ready = false;
-    highCount = lowCount = 0;
-    Serial.println(enabled ? "Switch ON" : "Preview only");
-  }
-
   if (Serial.available()) {
     char cmd = Serial.read();
-    if (cmd == 'r' || cmd == 'c') {
-      calibrated = ready = false;
-      highCount = lowCount = 0;
-      if (enabled) {
-        Serial.println("Open D2 switch first");
-      } else if (cmd == 'r') {
-        rest = measureLevel();
-        Serial.print("Rest = "); Serial.println(rest);
-      } else if (rest < 0) {
-        Serial.println("Send r first");
-      } else {
-        int active = measureLevel();
-        Serial.print("Contract = "); Serial.println(active);
-        int gap = active - rest;
-        if (gap < 4 || active >= 1020) {
-          Serial.println("Check signal and repeat r, c");
-        } else {
-          onLevel = rest + gap / 2;
-          offLevel = rest + gap / 4;
-          calibrated = true;
-          Serial.print("Trigger = "); Serial.println(onLevel);
-          Serial.print("Release = "); Serial.println(offLevel);
-        }
+    if (cmd == 'r' || cmd == 'c' || cmd == 'x') calibrate(cmd);
+  }
+  int level = readLevel();
+  bool nowClosed = digitalRead(button) == LOW;
+  if (nowClosed != closed) {
+    closed = nowClosed;
+    resetDetector();
+  }
+  if (trigger > 0) {
+    state = closed ? 3 : 2;
+    if (!ready) {
+      if (level <= releaseLevel) lowFrames++;
+      else lowFrames = 0;
+      if (lowFrames >= 6) ready = true;
+    } else {
+      if (level >= trigger) highFrames++;
+      else highFrames = 0;
+      if (highFrames >= 2) {
+        hits++;
+        if (closed && digitalRead(button) == LOW) Mouse.click(MOUSE_LEFT);
+        resetDetector();
       }
-      return;
     }
   }
-
-  int level = readEMG();
-  if (!calibrated) return;
-
-  if (!ready) {
-    if (level <= offLevel) lowCount++;
-    else lowCount = 0;
-    if (lowCount >= 6) {  // Relax for about 180 ms before another click.
-      ready = true;
-      lowCount = 0;
-      Serial.println("READY");
-    }
-  } else {
-    if (level >= onLevel) highCount++;
-    else highCount = 0;
-    if (highCount >= 2) {
-      ready = false;
-      highCount = 0;
-      if (enabled && digitalRead(switchPin) == LOW) {
-        Mouse.click(MOUSE_LEFT);
-        Serial.println("CLICK");
-      } else {
-        Serial.println("TEST CLICK");
-      }
-    }
+  // Numeric output even before calibration. No mouse movement commands.
+  if (Serial && Serial.availableForWrite() >= 55) {
+    Serial.print("EMG:"); Serial.print(level);
+    Serial.print(",Trigger:"); Serial.print(trigger);
+    Serial.print(",State:"); Serial.print(state);
+    Serial.print(",Ready:"); Serial.print(ready);
+    Serial.print(",Hits:"); Serial.println(hits);
   }
 }
