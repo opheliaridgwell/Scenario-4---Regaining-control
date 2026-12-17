@@ -1,4 +1,4 @@
-// Leonardo, protected TP5 on A0. Leave D2 unused.
+// Leonardo, protected TP5 on A0. Leave D2 unused. No timer. Send off to stop clicks.
 // Serial Plotter: 9600 baud, New Line. Send r, c, on, off or x.
 // State 0 = need rest, 1 = need contraction, 2 = preview, 3 = live,
 // 5 = calibration failed, 6 = recording rest, 7 = recording contraction.
@@ -8,8 +8,6 @@ int state = 0, trigger = 0, releaseLevel = 0;
 int highFrames = 0, lowFrames = 0;
 bool ready = false;
 unsigned int hits = 0;
-unsigned long liveSince = 0;
-const unsigned long liveLimit = 60000UL;  // 60 seconds per on command
 
 // One level is the average of about 30 ms of rectified EMG.
 int readLevel() {
@@ -39,7 +37,6 @@ void command(const char *cmd) {
   stopMouse();
   if (strcmp(cmd, "on") == 0 && state == 2) {
     state = 3;
-    liveSince = millis();
   } else if (strcmp(cmd, "x") == 0 || strcmp(cmd, "r") == 0) {
     trigger = releaseLevel = hits = 0;
     frames = total = squares = 0;
@@ -121,7 +118,7 @@ void setup() {
 void loop() {
   int level = readLevel();
   readCommands();
-  if (state == 3 && (!Serial || millis() - liveSince >= liveLimit)) stopMouse();
+  if (state == 3 && !Serial) stopMouse();
   if (state == 6 || state == 7) calibrate(level);
   else if (state == 2 || state == 3) detectClick(level);
 
